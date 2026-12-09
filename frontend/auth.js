@@ -3,19 +3,25 @@
  * Integrado com Flask Backend
  */
 
+const isLocalFrontend = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) &&
+    ['3000', '5500'].includes(location.port);
+const PDF_API_BASE = isLocalFrontend ? `${location.protocol}//${location.hostname}:5000/api` : '/api';
+
 class AuthManager {
     constructor() {
-        this.baseURL = 'http://localhost:5000/api';
-        this.token = localStorage.getItem('access_token');
-        this.refreshToken = localStorage.getItem('refresh_token');
-        this.user = JSON.parse(localStorage.getItem('user') || 'null');
+        this.baseURL = PDF_API_BASE;
+        this.token = null;
+        this.user = null;
+        this.pendingRefresh = null;
+        for (const key of ['access_token', 'refresh_token', 'user']) localStorage.removeItem(key);
     }
 
     async login(email, password) {
         try {
             const response = await fetch(`${this.baseURL}/auth/login`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-Use-Session-Cookie': '1' },
                 body: JSON.stringify({ 
                     email: email.toLowerCase().trim(), 
                     password 
@@ -26,14 +32,8 @@ class AuthManager {
 
             // ✅ CORREÇÃO: Backend retorna tokens na raiz, não em data.data.tokens
             if (response.ok) {
-                this.token = data.access_token;  // ✅ Direto da raiz
-                this.refreshToken = data.refresh_token;  // ✅ Direto da raiz
-                this.user = data.user;  // ✅ Direto da raiz
-
-                // Salvar no localStorage
-                localStorage.setItem('access_token', this.token);
-                localStorage.setItem('refresh_token', this.refreshToken);
-                localStorage.setItem('user', JSON.stringify(this.user));
+                this.token = data.access_token;
+                this.user = data.user;
 
                 console.log('✅ Login successful:', this.user.name);
                 return { success: true, user: this.user };
@@ -53,40 +53,33 @@ class AuthManager {
         }
     }
 
-    async refreshAccessToken() {
-        if (!this.refreshToken) {
-            this.logout();
-            return false;
-        }
+    refreshAccessToken() {
+        if (this.pendingRefresh) return this.pendingRefresh;
+        const refresh = () => this.refreshFromCookie();
+        const job = navigator.locks ? navigator.locks.request('pdf-manager-refresh', refresh) : refresh();
+        this.pendingRefresh = job.finally(() => { this.pendingRefresh = null; });
+        return this.pendingRefresh;
+    }
 
+    async refreshFromCookie() {
+        const csrfCookie = document.cookie.split('; ').find(cookie => cookie.startsWith('csrf_refresh_token='));
+        if (!csrfCookie) return false;
         try {
             const response = await fetch(`${this.baseURL}/auth/refresh`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${this.refreshToken}`
-                }
+                credentials: 'include',
+                headers: { 'X-CSRF-TOKEN': csrfCookie.slice('csrf_refresh_token='.length) }
             });
-
-            const data = await response.json();
-
-            // ✅ CORREÇÃO: Backend retorna access_token na raiz
             if (response.ok) {
-                this.token = data.access_token;  // ✅ Direto da raiz
-                localStorage.setItem('access_token', this.token);
-                console.log('✅ Token renovado com sucesso');
+                const data = await response.json();
+                this.token = data.access_token;
+                this.user = data.user;
                 return true;
-            } else {
-                console.log('❌ Falha ao renovar token');
-                this.logout();
-                return false;
             }
-
         } catch (error) {
-            console.error('❌ Token refresh error:', error);
-            this.logout();
-            return false;
+            console.error('Falha ao renovar a sessão:', error);
         }
+        return false;
     }
 
     async fetchWithAuth(url, options = {}) {
@@ -122,16 +115,18 @@ class AuthManager {
         return response;
     }
 
-    logout() {
+    async logout() {
+        try {
+            const response = await this.fetchWithAuth(`${this.baseURL}/auth/logout`, {
+                method: 'POST', credentials: 'include'
+            });
+            if (!response.ok) throw new Error('Não foi possível encerrar a sessão.');
+        } catch (error) {
+            showToast(error.message, 'error');
+            return;
+        }
         this.token = null;
-        this.refreshToken = null;
         this.user = null;
-        
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user');
-        
-        console.log('👋 Logout completed');
         window.location.reload();
     }
 
@@ -239,7 +234,7 @@ function escapeHtml(value) {
 
 // ========== INICIALIZAÇÃO ==========
 
-document.addEventListener('DOMContentLoaded', function() {
+document.addEventListener('DOMContentLoaded', async function() {
     const loginForm = document.getElementById('loginForm');
     const logoutBtn = document.getElementById('logoutBtn');
 
@@ -287,7 +282,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     // Verificar autenticação inicial
-    if (!auth.isAuthenticated()) {
+    if (!auth.isAuthenticated() && !await auth.refreshAccessToken()) {
         showLoginModal();
     } else {
         initializeApp();

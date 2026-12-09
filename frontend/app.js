@@ -3,7 +3,7 @@
  * INTEGRADO COM FLASK BACKEND
  */
 
-const API_BASE = 'http://localhost:5000/api';
+const API_BASE = PDF_API_BASE;
 
 // Estado global
 let currentPage = 1;

@@ -4,16 +4,34 @@ Rotas de autenticação e gestão de usuários
 
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import (
-    create_access_token,
+    current_user as authenticated_user,
+    decode_token,
+    get_jwt,
     jwt_required,
-    get_jwt_identity
+    get_jwt_identity,
+    set_refresh_cookies,
+    unset_refresh_cookies,
 )
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from app.extensions import db
-from app.models import User, UserRole, AuditLog
+from app.models import User, UserRole, AuditLog, UserSession
 from app.utils.helpers import erro_interno
 
 auth_bp = Blueprint('auth', __name__)
+
+
+@auth_bp.after_request
+def prevent_auth_caching(response):
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def token_response(body, tokens, *, use_cookie):
+    if use_cookie:
+        response = jsonify({**body, 'access_token': tokens['access_token']})
+        set_refresh_cookies(response, tokens['refresh_token'])
+        return response
+    return jsonify({**body, **tokens})
 
 
 # ==================== AUTENTICAÇÃO ====================
@@ -48,40 +66,37 @@ def login():
     
     # Atualizar último login
     user.last_login = datetime.utcnow()
+    tokens = user.generate_tokens()
     db.session.commit()
     
-    # Gerar tokens
-    tokens = user.generate_tokens()
-    
-    return jsonify({
+    return token_response({
         'message': 'Login realizado com sucesso',
         'user': user.to_dict(),
-        'access_token': tokens['access_token'],
-        'refresh_token': tokens['refresh_token']
-    }), 200
+    }, tokens, use_cookie=request.headers.get('X-Use-Session-Cookie') == '1'), 200
 
 
 @auth_bp.route('/refresh', methods=['POST'])
-@jwt_required(refresh=True)
+@jwt_required(refresh=True, locations=['headers', 'cookies'])
 def refresh():
-    """Renovar access token usando refresh token"""
-    user_id = get_jwt_identity()
-    
-    # ✅ CORREÇÃO 1: Converter string para int
-    user = User.query.get(int(user_id))
-    
-    if not user or not user.is_active:
-        return jsonify({'error': 'Usuário inválido ou inativo'}), 403
-    
-    # Gerar novo access token
-    access_token = create_access_token(
-        identity=str(user.id),
-        additional_claims={"role": user.role.value, "name": user.name}
+    """Renova ambos os tokens sem estender a validade original da sessão."""
+    claims = get_jwt()
+    remaining = claims['exp'] - datetime.now(timezone.utc).timestamp()
+    if remaining < 1:
+        return jsonify({'error': 'Sessão expirada'}), 401
+    session = db.session.get(UserSession, claims['sid'])
+    if session is None:
+        return jsonify({'error': 'Sessão revogada'}), 401
+    tokens = session.tokens_for(authenticated_user, timedelta(seconds=remaining))
+    refresh_jti = decode_token(tokens['refresh_token'])['jti']
+    updated = UserSession.query.filter_by(id=session.id, refresh_jti=claims['jti']).update(
+        {'refresh_jti': refresh_jti}, synchronize_session=False
     )
-    
-    return jsonify({
-        'access_token': access_token
-    }), 200
+    if updated != 1:
+        db.session.rollback()
+        return jsonify({'error': 'Sessão revogada'}), 401
+    db.session.commit()
+    return token_response({'user': authenticated_user.to_dict()}, tokens,
+                          use_cookie=not request.headers.get('Authorization')), 200
 
 
 @auth_bp.route('/me', methods=['GET'])
@@ -106,11 +121,11 @@ def get_current_user():
 @auth_bp.route('/logout', methods=['POST'])
 @jwt_required()
 def logout():
-    """
-    Logout (no backend não há muito o que fazer com JWT stateless)
-    No frontend, remover o token do localStorage
-    """
-    return jsonify({'message': 'Logout realizado com sucesso'}), 200
+    UserSession.query.filter_by(id=get_jwt()['sid']).delete()
+    db.session.commit()
+    response = jsonify({'message': 'Logout realizado com sucesso'})
+    unset_refresh_cookies(response)
+    return response, 200
 
 
 # ==================== GESTÃO DE USUÁRIOS (ADMIN) ====================
@@ -260,6 +275,9 @@ def update_user(user_id):
     
     if 'password' in data:
         user.set_password(data['password'])
+
+    if {'role', 'is_active', 'password'} & data.keys():
+        UserSession.query.filter_by(user_id=user.id).delete()
     
     db.session.commit()
     
@@ -297,6 +315,7 @@ def delete_user(user_id):
         return jsonify({'error': 'Usuário não encontrado'}), 404
     
     # Deletar
+    UserSession.query.filter_by(user_id=user.id).delete()
     db.session.delete(user)
     db.session.commit()
     
@@ -334,6 +353,7 @@ def change_password():
     
     # Atualizar senha
     user.set_password(data['new_password'])
+    UserSession.query.filter_by(user_id=user.id).delete()
     db.session.commit()
     
     return jsonify({'message': 'Senha alterada com sucesso'}), 200

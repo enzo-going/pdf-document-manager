@@ -4,8 +4,6 @@ Erro interno vai para o log do servidor, não para quem chamou a API.
 
 import logging
 
-from flask_jwt_extended import create_access_token
-
 from app import create_app
 from app.extensions import db
 from app.models import User, UserRole
@@ -15,11 +13,9 @@ from app.routes import analytics
 class _DocumentoQueQuebra:
     """Substitui o modelo na rota: qualquer consulta estoura com texto "interno"."""
 
-    class _Consulta:
-        def __getattr__(self, nome):
-            raise RuntimeError('SELECT * FROM users WHERE senha = "segredo-interno"')
-
-    query = _Consulta()
+    @staticmethod
+    def accessible_to(_user):
+        raise RuntimeError('SELECT * FROM users WHERE senha = "segredo-interno"')
 
 
 def test_erro_interno_nao_vaza_para_a_resposta(monkeypatch, caplog):
@@ -30,7 +26,8 @@ def test_erro_interno_nao_vaza_para_a_resposta(monkeypatch, caplog):
         user.set_password('senha-teste-123')
         db.session.add(user)
         db.session.commit()
-        token = create_access_token(identity=str(user.id))
+        token = user.generate_tokens()['access_token']
+        db.session.commit()
 
     # A rota passa a consultar algo que estoura com uma mensagem "interna".
     monkeypatch.setattr(analytics, 'Document', _DocumentoQueQuebra)

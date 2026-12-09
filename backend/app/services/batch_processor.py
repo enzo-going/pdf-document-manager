@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from typing import Dict, List, Optional
 from app.extensions import db
-from app.models import Document, AuditLog
+from app.models import Document, AuditLog, User
 from app.services.metadata_validator import MetadataValidator
 
 logger = logging.getLogger(__name__)
@@ -110,8 +110,8 @@ class BatchProcessor:
         
         for doc_id in document_ids:
             try:
-                # Buscar documento
-                document = Document.query.get(doc_id)
+                user = db.session.get(User, user_id, populate_existing=True)
+                document = Document.accessible_to(user, write=True).filter_by(id=doc_id).first()
                 
                 if not document:
                     results.append({
@@ -234,6 +234,7 @@ class BatchProcessor:
         
         with self._lock:
             self.active_tasks[task_id] = {
+                'user_id': user_id,
                 'status': 'queued',
                 'submitted_at': task['submitted_at'],
                 'updated_at': None,
@@ -246,10 +247,11 @@ class BatchProcessor:
         
         return task_id
     
-    def get_task_status(self, task_id: str) -> Optional[Dict]:
+    def get_task_status(self, task_id: str, user_id: int) -> Optional[Dict]:
         """Retorna status da tarefa"""
         with self._lock:
-            return self.active_tasks.get(task_id)
+            task = self.active_tasks.get(task_id)
+            return dict(task) if task and task['user_id'] == user_id else None
     
     def _update_task_status(self, task_id: str, status: str):
         """Atualiza status da tarefa"""

@@ -36,6 +36,7 @@ with app.app_context():
     print("\n🔑 Gerando tokens...")
     try:
         tokens = user.generate_tokens()
+        db.session.commit()
         print("✅ Tokens gerados com sucesso!")
         print(f"   Access Token (primeiros 50 chars): {tokens['access_token'][:50]}...")
     except Exception as e:

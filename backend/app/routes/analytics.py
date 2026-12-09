@@ -3,7 +3,7 @@ Rotas para analytics e dashboard
 """
 
 from flask import Blueprint, jsonify, request
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import current_user, jwt_required
 from datetime import datetime, timedelta
 from sqlalchemy import func, desc
 from app.extensions import db
@@ -18,38 +18,29 @@ analytics_bp = Blueprint('analytics', __name__)
 def dashboard_summary():
     """Resumo geral do dashboard"""
     try:
-        current_user_id = get_jwt_identity()
-        user = User.query.get(int(current_user_id))
+        documents = Document.accessible_to(current_user)
         
         # Contadores básicos
-        total_documents = Document.query.count()
-        signed_documents = Document.query.filter_by(is_signed=True).count()
+        total_documents = documents.count()
+        signed_documents = documents.filter_by(is_signed=True).count()
         
         # Documentos por período
         today = datetime.utcnow().date()
-        documents_today = Document.query.filter(
+        documents_today = documents.filter(
             func.date(Document.uploaded_at) == today
         ).count()
         
         week_ago = datetime.utcnow() - timedelta(days=7)
-        documents_week = Document.query.filter(
+        documents_week = documents.filter(
             Document.uploaded_at >= week_ago
         ).count()
         
         month_ago = datetime.utcnow() - timedelta(days=30)
-        documents_month = Document.query.filter(
+        documents_month = documents.filter(
             Document.uploaded_at >= month_ago
         ).count()
         
-        # Documentos recentes. O filtro do usuário comum vem antes do limit: o
-        # SQLAlchemy recusa filter() depois de LIMIT, e o resumo respondia 500
-        # para todo usuário que não era admin.
-        recent_query = Document.query
-
-        if user and not user.has_permission('manage_users'):
-            recent_query = recent_query.filter_by(uploaded_by=int(current_user_id))
-
-        recent_query = recent_query.order_by(desc(Document.uploaded_at)).limit(5)
+        recent_query = documents.order_by(desc(Document.uploaded_at)).limit(5)
 
         recent_docs = [{
             'id': doc.id,
@@ -61,7 +52,7 @@ def dashboard_summary():
         # Usuários ativos (apenas admins)
         active_users = None
         total_users = None
-        if user and user.has_permission('manage_users'):
+        if current_user.has_permission('manage_users'):
             active_users = User.query.filter_by(is_active=True).count()
             total_users = User.query.count()
         
@@ -96,10 +87,11 @@ def documents_timeline():
         days = min(days, 365)  # Máximo 1 ano
         start_date = datetime.utcnow() - timedelta(days=days)
         
-        results = db.session.query(
+        query = db.session.query(
             func.date(Document.uploaded_at).label('date'),
             func.count(Document.id).label('count')
-        ).filter(
+        )
+        results = Document.accessible_to(current_user, query=query).filter(
             Document.uploaded_at >= start_date
         ).group_by(
             func.date(Document.uploaded_at)
@@ -142,10 +134,11 @@ def documents_timeline():
 def documents_by_type():
     """Gráfico de documentos por tipo"""
     try:
-        results = db.session.query(
+        query = db.session.query(
             Document.doc_type,
             func.count(Document.id).label('count')
-        ).filter(
+        )
+        results = Document.accessible_to(current_user, query=query).filter(
             Document.doc_type.isnot(None)
         ).group_by(
             Document.doc_type
@@ -172,8 +165,9 @@ def documents_by_type():
 def signature_status():
     """Gráfico de status de assinaturas"""
     try:
-        signed = Document.query.filter_by(is_signed=True).count()
-        unsigned = Document.query.filter_by(is_signed=False).count()
+        documents = Document.accessible_to(current_user)
+        signed = documents.filter_by(is_signed=True).count()
+        unsigned = documents.filter_by(is_signed=False).count()
         
         return jsonify({
             'success': True,
@@ -196,25 +190,18 @@ def export_report():
     try:
         report_type = request.args.get('type', 'documents')
         format_type = request.args.get('format', 'json')
-        current_user_id = get_jwt_identity()
-        user = User.query.get(int(current_user_id))
         
         if report_type == 'documents':
-            query = Document.query
-            
-            if user and not user.has_permission('manage_users'):
-                query = query.filter_by(uploaded_by=int(current_user_id))
-            
+            query = Document.accessible_to(current_user)
             documents = query.order_by(desc(Document.uploaded_at)).all()
             export_data = [doc.to_dict() for doc in documents]
             
         elif report_type == 'audit_log':
             query = AuditLog.query
             
-            if user and not user.has_permission('manage_users'):
-                # Apenas logs de documentos do usuário
-                user_doc_ids = [d.id for d in Document.query.filter_by(uploaded_by=int(current_user_id)).all()]
-                query = query.filter(AuditLog.document_id.in_(user_doc_ids))
+            if not current_user.has_permission('manage_users'):
+                owned = db.session.query(Document.id).filter_by(uploaded_by=current_user.id)
+                query = query.filter(AuditLog.document_id.in_(owned))
             
             logs = query.order_by(desc(AuditLog.timestamp)).limit(1000).all()
             export_data = [log.to_dict() for log in logs]
@@ -232,7 +219,7 @@ def export_report():
                 'format': format_type,
                 'generated_at': datetime.utcnow().isoformat(),
                 'records_count': len(export_data),
-                'exported_by': user.email if user else 'unknown',
+                'exported_by': current_user.email,
                 'data': export_data
             }
         }), 200

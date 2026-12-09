@@ -33,7 +33,9 @@ class Config:
     JWT_HEADER_NAME = 'Authorization'
     JWT_HEADER_TYPE = 'Bearer'
     JWT_ERROR_MESSAGE_KEY = 'error'
-    JWT_COOKIE_CSRF_PROTECT = False
+    JWT_COOKIE_CSRF_PROTECT = True
+    JWT_COOKIE_SAMESITE = 'Strict'
+    JWT_REFRESH_COOKIE_PATH = '/api/auth/refresh'
     JWT_JSON_KEY = 'access_token'
     JWT_REFRESH_JSON_KEY = 'refresh_token'
     
@@ -78,6 +80,7 @@ class DevelopmentConfig(Config):
 class ProductionConfig(Config):
     """Configuração de produção"""
     DEBUG = False
+    JWT_COOKIE_SECURE = True
     SQLALCHEMY_DATABASE_URI = os.getenv(
         'DATABASE_URL',
         'postgresql://username:password@localhost/app_prod'

@@ -7,13 +7,13 @@ from app.services.batch_processor import batch_processor
 from app.services.metadata_validator import MetadataValidator
 from flask import Blueprint, request, jsonify, send_file, current_app
 from werkzeug.exceptions import RequestEntityTooLarge
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import current_user, jwt_required, get_jwt_identity
 from werkzeug.utils import secure_filename
 from werkzeug.datastructures import FileStorage
 import os
 from datetime import datetime
 from app.extensions import db
-from app.models import Document, AuditLog
+from app.models import Document, AuditLog, User
 from app.services.pdf_service import PDFService
 from app.utils.helpers import allowed_file, erro_interno
 from app.utils.decorators import user_required
@@ -212,7 +212,7 @@ def upload_documents():
 @jwt_required()
 def list_documents():
     """Lista documentos com filtros e paginação"""
-    query = Document.query
+    query = Document.accessible_to(current_user)
     
     # Filtros
     search = request.args.get('search')
@@ -256,17 +256,38 @@ def list_documents():
 @jwt_required()
 def get_document(doc_id):
     """Retorna detalhes de um documento"""
-    document = Document.query.get_or_404(doc_id)
+    document = Document.accessible_to(current_user).filter_by(id=doc_id).first_or_404()
     doc_dict = document.to_dict()
     
-    # Incluir logs de auditoria recentes
-    recent_logs = document.audit_logs.order_by(AuditLog.timestamp.desc()).limit(10).all()
-    doc_dict['audit_logs'] = [log.to_dict() for log in recent_logs]
+    if current_user.has_permission('manage_users') or document.uploaded_by == current_user.id:
+        recent_logs = document.audit_logs.order_by(AuditLog.timestamp.desc()).limit(10).all()
+        doc_dict['audit_logs'] = [log.to_dict() for log in recent_logs]
     
     return jsonify({
         'success': True,
         'data': doc_dict
     }), 200
+
+
+@documents_bp.route('/<int:doc_id>/shares', methods=['GET', 'PUT'])
+@jwt_required()
+@user_required
+def manage_document_shares(doc_id):
+    """Dono ou administrador pode definir explicitamente os leitores."""
+    document = Document.accessible_to(current_user, write=True).filter_by(id=doc_id).first_or_404()
+    if request.method == 'PUT':
+        data = request.get_json(silent=True)
+        ids = data.get('user_ids') if isinstance(data, dict) else None
+        if not isinstance(ids, list) or len(ids) > 100 or any(type(value) is not int or value < 1 for value in ids):
+            return jsonify({'error': 'Informe até 100 IDs numéricos de usuários em user_ids.'}), 400
+        reader_ids = set(ids) - {document.uploaded_by}
+        readers = User.query.filter(User.id.in_(reader_ids), User.is_active.is_(True)).all()
+        if len(readers) != len(reader_ids):
+            return jsonify({'error': 'Um ou mais usuários não existem ou estão inativos.'}), 400
+        document.readers = readers
+        db.session.add(AuditLog(document_id=document.id, user_id=current_user.id, action='shares_updated'))
+        db.session.commit()
+    return jsonify({'user_ids': sorted(reader.id for reader in document.readers)})
 
 
 @documents_bp.route('/<int:doc_id>/metadata', methods=['POST'])
@@ -277,7 +298,7 @@ def add_metadata(doc_id):
     current_user_id = get_jwt_identity()
     user_id_int = int(current_user_id)
     
-    document = Document.query.get_or_404(doc_id)
+    document = Document.accessible_to(current_user, write=True).filter_by(id=doc_id).first_or_404()
     data = request.get_json() or {}
     
     try:
@@ -326,7 +347,7 @@ def download_document(doc_id):
     current_user_id = get_jwt_identity()
     user_id_int = int(current_user_id)
     
-    document = Document.query.get_or_404(doc_id)
+    document = Document.accessible_to(current_user).filter_by(id=doc_id).first_or_404()
     
     # Verificar se arquivo existe
     if not document.file_path or not os.path.exists(document.file_path):
@@ -362,7 +383,7 @@ def delete_document(doc_id):
     current_user_id = get_jwt_identity()
     user_id_int = int(current_user_id)
     
-    document = Document.query.get_or_404(doc_id)
+    document = Document.accessible_to(current_user, write=True).filter_by(id=doc_id).first_or_404()
     
     try:
         # Log ANTES de deletar
@@ -423,7 +444,7 @@ def delete_many_documents():
     try:
         for doc_id in document_ids:
             try:
-                document = Document.query.get(doc_id)
+                document = Document.accessible_to(current_user, write=True).filter_by(id=doc_id).first()
                 if not document:
                     errors.append({'id': doc_id, 'error': 'Documento não encontrado'})
                     continue
@@ -513,7 +534,7 @@ def batch_add_metadata():
         }), 400
     
     # Verificar se documentos existem
-    documents = Document.query.filter(Document.id.in_(document_ids)).all()
+    documents = Document.accessible_to(current_user, write=True).filter(Document.id.in_(document_ids)).all()
     if len(documents) != len(document_ids):
         return jsonify({
             'success': False,
@@ -544,7 +565,7 @@ def batch_add_metadata():
 @jwt_required()
 def get_batch_status(task_id):
     """Retorna status de processamento em lote"""
-    task_status = batch_processor.get_task_status(task_id)
+    task_status = batch_processor.get_task_status(task_id, current_user.id)
     
     if not task_status:
         return jsonify({
@@ -566,9 +587,10 @@ def get_batch_status(task_id):
 @jwt_required()
 def document_stats():
     """Estatísticas rápidas de documentos"""
-    total = Document.query.count()
-    signed = Document.query.filter_by(is_signed=True).count()
-    today = Document.query.filter(
+    documents = Document.accessible_to(current_user)
+    total = documents.count()
+    signed = documents.filter_by(is_signed=True).count()
+    today = documents.filter(
         db.func.date(Document.uploaded_at) == datetime.utcnow().date()
     ).count()
     
