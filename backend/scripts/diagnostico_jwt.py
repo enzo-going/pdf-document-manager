@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from flask_jwt_extended import decode_token
 
 from app import create_app
+from app.extensions import db
 from app.models import User
 
 app = create_app()
@@ -36,6 +37,7 @@ with app.app_context():
     print("\n🔑 Gerando tokens...")
     try:
         tokens = user.generate_tokens()
+        db.session.commit()
         print("✅ Tokens gerados com sucesso!")
         print(f"   Access Token (primeiros 50 chars): {tokens['access_token'][:50]}...")
     except Exception as e:

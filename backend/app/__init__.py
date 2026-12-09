@@ -3,9 +3,28 @@ Factory da aplicação Flask
 """
 
 import os
+from datetime import datetime, timezone
 from flask import Flask, jsonify, current_app
 from app.extensions import db, bcrypt, jwt, cors
 from app.config import config, PLACEHOLDER_SECRETS
+
+
+@jwt.user_lookup_loader
+def load_active_session(_jwt_header, claims):
+    from app.models import User, UserSession
+
+    session_id = claims.get('sid')
+    if not isinstance(session_id, str):
+        return None
+    session = db.session.get(UserSession, session_id)
+    if not session or str(session.user_id) != claims.get('sub'):
+        return None
+    if session.expires_at <= datetime.now(timezone.utc).timestamp():
+        return None
+    if claims.get('type') == 'refresh' and session.refresh_jti != claims['jti']:
+        return None
+    user = db.session.get(User, session.user_id)
+    return user if user and user.is_active else None
 
 
 def create_app(config_name=None):
@@ -31,11 +50,13 @@ def create_app(config_name=None):
     db.init_app(app)
     bcrypt.init_app(app)
     jwt.init_app(app)
+    allowed_origins = _cors_origins(app.config.get('CORS_ORIGINS', '*'))
     cors.init_app(app, resources={
         r"/api/*": {
-            "origins": _cors_origins(app.config.get('CORS_ORIGINS', '*')),
+            "origins": allowed_origins,
+            "supports_credentials": allowed_origins != '*',
             "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-            "allow_headers": ["Content-Type", "Authorization"]
+            "allow_headers": ["Content-Type", "Authorization", "X-CSRF-TOKEN", "X-Use-Session-Cookie"]
         }
     })
     

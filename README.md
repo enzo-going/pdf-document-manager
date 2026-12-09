@@ -101,10 +101,30 @@ python -m http.server 5500 --bind 127.0.0.1 --directory frontend
 e abra <http://127.0.0.1:5500>. Abrir o `frontend/index.html` direto do disco não
 funciona com o `CORS_ORIGINS` do exemplo (origem `null`).
 
+Em produção, sirva a interface e o caminho `/api` na mesma origem HTTPS. O
+navegador mantém o token de acesso em memória e a credencial de renovação em um
+cookie `HttpOnly`, `SameSite=Strict`, com `Secure` em produção. No primeiro
+acesso após atualizar, os usuários precisam entrar novamente. A API aceita
+tokens Bearer para clientes próprios. Esses clientes devem guardar o novo
+token de renovação retornado a cada chamada de `POST /api/auth/refresh`.
+
 O `run.py` escuta só nesta máquina (`127.0.0.1`). Para abrir na rede, defina
 `HOST=0.0.0.0`; nesse caso o depurador do Werkzeug fica desligado mesmo com
 `FLASK_ENV=development`, porque ele executa código pelo navegador. Em produção,
 use um servidor WSGI como o `gunicorn`, que já está nas dependências.
+
+## Acesso aos documentos
+
+Administradores podem ler e editar todos os documentos. Operadores também
+podem editar os documentos que enviaram. Para conceder leitura e download de
+um documento existente, o responsável por ele ou um administrador usa
+`PUT /api/documents/<id>/shares` com `{"user_ids": [12, 34]}`. A lista enviada
+passa a ser a lista completa de leitores daquele documento. `GET` no mesmo
+caminho consulta a lista atual. Use o token de acesso do responsável no
+cabeçalho `Authorization: Bearer ...`. Uma lista vazia revoga todo o
+compartilhamento. Aplique os compartilhamentos necessários aos perfis Viewer
+na atualização. As novas tabelas de sessões e compartilhamentos são criadas
+na inicialização.
 
 ## Testes
 

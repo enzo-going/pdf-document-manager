@@ -196,7 +196,10 @@ class TestRefreshAndLogout:
         response = client_test.post('/api/auth/refresh',
                                     headers={'Authorization': f'Bearer {refresh_token}'})
         assert response.status_code == 200
-        assert 'access_token' in json.loads(response.data)
+        assert response.get_json()['access_token']
+        assert response.get_json()['refresh_token'] != refresh_token
+        reused = client_test.post('/api/auth/refresh', headers={'Authorization': f'Bearer {refresh_token}'})
+        assert reused.status_code == 401
 
     def test_refresh_rejects_access_token(self, client_test, user_token):
         """Access token não serve para renovar: a rota exige refresh=True."""
@@ -204,10 +207,35 @@ class TestRefreshAndLogout:
                                     headers={'Authorization': f'Bearer {user_token}'})
         assert response.status_code == 422
 
-    def test_logout(self, client_test, user_token):
+    def test_logout(self, client_test):
+        _, tokens = _login(client_test, 'test@example.com', 'testpass123')
+        access = {'Authorization': f"Bearer {tokens['access_token']}"}
+        refresh = {'Authorization': f"Bearer {tokens['refresh_token']}"}
         response = client_test.post('/api/auth/logout',
-                                    headers={'Authorization': f'Bearer {user_token}'})
+                                    headers=access)
         assert response.status_code == 200
+        assert client_test.get('/api/auth/me', headers=access).status_code == 401
+        assert client_test.post('/api/auth/refresh', headers=refresh).status_code == 401
+
+    def test_browser_session_uses_http_only_refresh_cookie_with_csrf(self, client_test):
+        response = client_test.post('/api/auth/login',
+                                    json={'email': 'test@example.com', 'password': 'testpass123'},
+                                    headers={'X-Use-Session-Cookie': '1'})
+        assert response.status_code == 200
+        assert 'refresh_token' not in response.get_json()
+        assert response.headers['Cache-Control'] == 'no-store'
+        cookie = client_test.get_cookie('refresh_token_cookie', path='/api/auth/refresh')
+        csrf = client_test.get_cookie('csrf_refresh_token')
+        assert cookie.http_only and cookie.same_site == 'Strict'
+        assert client_test.post('/api/auth/refresh').status_code == 401
+
+        response = client_test.post('/api/auth/refresh', headers={'X-CSRF-TOKEN': csrf.value})
+        assert response.status_code == 200
+        assert response.get_json()['user']['email'] == 'test@example.com'
+        assert 'refresh_token' not in response.get_json()
+        access = {'Authorization': f"Bearer {response.get_json()['access_token']}"}
+        assert client_test.post('/api/auth/logout', headers=access).status_code == 200
+        assert client_test.get_cookie('refresh_token_cookie', path='/api/auth/refresh') is None
 
 
 class TestChangePassword:
@@ -219,6 +247,7 @@ class TestChangePassword:
                                           'new_password': 'novasenha456'},
                                     headers={'Authorization': f'Bearer {user_token}'})
         assert response.status_code == 200
+        assert client_test.get('/api/auth/me', headers={'Authorization': f'Bearer {user_token}'}).status_code == 401
 
         antiga, _ = _login(client_test, 'test@example.com', 'testpass123')
         assert antiga.status_code == 401

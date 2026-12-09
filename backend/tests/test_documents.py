@@ -65,6 +65,30 @@ def test_rotas_exigem_login(cliente):
     assert cliente.post('/api/documents/upload').status_code == 401
 
 
+def test_leitor_acessa_documento_somente_enquanto_compartilhado(cliente, auth):
+    viewer = User(name='Leitora', email='leitora@example.com', role=UserRole.VIEWER, is_active=True)
+    viewer.set_password('senha-teste-456')
+    db.session.add(viewer)
+    db.session.commit()
+    login = cliente.post('/api/auth/login', json={'email': viewer.email, 'password': 'senha-teste-456'})
+    viewer_auth = {'Authorization': f"Bearer {login.get_json()['access_token']}"}
+
+    upload = _enviar(cliente, auth, ('exame.pdf', _pdf()))
+    assert upload.status_code == 200
+    doc_id = upload.get_json()['data'][0]['document_id']
+    route = f'/api/documents/{doc_id}'
+    assert cliente.get(route, headers=viewer_auth).status_code == 404
+    assert cliente.get(f'{route}/download', headers=viewer_auth).status_code == 404
+    assert cliente.put(f'{route}/shares', headers=auth, json={'user_ids': [viewer.id]}).status_code == 200
+    shared = cliente.get(route, headers=viewer_auth)
+    assert shared.status_code == 200
+    assert 'audit_logs' not in shared.get_json()['data']
+    assert cliente.get(f'{route}/download', headers=viewer_auth).status_code == 200
+    assert cliente.post(f'{route}/metadata', headers=viewer_auth, json={'title': 'Alterado'}).status_code == 403
+    assert cliente.put(f'{route}/shares', headers=auth, json={'user_ids': []}).status_code == 200
+    assert cliente.get(route, headers=viewer_auth).status_code == 404
+
+
 def test_upload_cria_documento_com_titulo_paginas_e_auditoria(cliente, auth, tmp_path):
     resp = _enviar(cliente, auth, ('exame.pdf', _pdf(paginas=3)))
 

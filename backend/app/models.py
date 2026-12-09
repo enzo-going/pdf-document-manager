@@ -2,9 +2,10 @@
 Modelos do banco de dados (User, Document, AuditLog)
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
-from flask_jwt_extended import create_access_token, create_refresh_token
+from uuid import uuid4
+from flask_jwt_extended import create_access_token, create_refresh_token, decode_token
 from app.extensions import db, bcrypt
 
 
@@ -38,20 +39,15 @@ class User(db.Model):
         return bcrypt.check_password_hash(self.password_hash, password)
     
     def generate_tokens(self):
-        claims = {
-            "role": self.role.value,
-            "name": self.name
-        }
-        
-        return {
-            'access_token': create_access_token(
-                identity=str(self.id),  # ✅ CONVERTER PARA STRING
-                additional_claims=claims
-            ),
-            'refresh_token': create_refresh_token(
-                identity=str(self.id)  # ✅ CONVERTER PARA STRING
-            )
-        }
+        agora = datetime.now(timezone.utc).timestamp()
+        UserSession.query.filter(UserSession.expires_at <= agora).delete()
+        session = UserSession(id=str(uuid4()), user_id=self.id)
+        tokens = session.tokens_for(self)
+        refresh = decode_token(tokens['refresh_token'])
+        session.refresh_jti = refresh['jti']
+        session.expires_at = refresh['exp']
+        db.session.add(session)
+        return tokens
 
     def has_permission(self, permission: str) -> bool:
         permissions = {
@@ -71,6 +67,36 @@ class User(db.Model):
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'last_login': self.last_login.isoformat() if self.last_login else None
         }
+
+
+class UserSession(db.Model):
+    __tablename__ = 'user_sessions'
+
+    id = db.Column(db.String(36), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    expires_at = db.Column(db.Integer, nullable=False, index=True)
+    refresh_jti = db.Column(db.String(36), nullable=False)
+
+    def tokens_for(self, user, refresh_lifetime=None):
+        identity = str(user.id)
+        return {
+            'access_token': create_access_token(
+                identity=identity,
+                additional_claims={'sid': self.id, 'role': user.role.value, 'name': user.name},
+            ),
+            'refresh_token': create_refresh_token(
+                identity=identity,
+                expires_delta=refresh_lifetime,
+                additional_claims={'sid': self.id},
+            ),
+        }
+
+
+document_readers = db.Table(
+    'document_readers',
+    db.Column('document_id', db.ForeignKey('documents.id'), primary_key=True),
+    db.Column('user_id', db.ForeignKey('users.id'), primary_key=True, index=True),
+)
 
 
 class Document(db.Model):
@@ -97,6 +123,19 @@ class Document(db.Model):
     
     uploaded_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     uploader = db.relationship('User', back_populates='documents')
+    readers = db.relationship('User', secondary=document_readers, backref='shared_documents')
+
+    @classmethod
+    def accessible_to(cls, user, *, write=False, query=None):
+        query = cls.query if query is None else query
+        if user is None or not user.is_active:
+            return query.filter(db.false())
+        if user.role == UserRole.ADMIN:
+            return query
+        owned = cls.uploaded_by == user.id
+        if write:
+            return query.filter(owned if user.has_permission('update') else db.false())
+        return query.filter(db.or_(owned, cls.readers.any(User.id == user.id)))
     
     # ✅ CORREÇÃO: Mudar lazy=True para lazy='dynamic'
     # Sem cascade de exclusão: apagar o documento deixa os logs dele com

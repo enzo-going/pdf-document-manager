@@ -6,7 +6,6 @@ tudo e ainda a contagem de usuários.
 """
 
 import pytest
-from flask_jwt_extended import create_access_token
 
 from app import create_app
 from app.extensions import db
@@ -44,8 +43,9 @@ def cenario():
         db.session.add_all([AuditLog(document_id=d1.id, user_id=ana.id, action='upload'),
                             AuditLog(document_id=d3.id, user_id=bia.id, action='upload')])
         db.session.commit()
-        tokens = {u.email.split('@')[0]: {'Authorization': f'Bearer {create_access_token(identity=str(u.id))}'}
+        tokens = {u.email.split('@')[0]: {'Authorization': f"Bearer {u.generate_tokens()['access_token']}"}
                   for u in (admin, ana, bia)}
+        db.session.commit()
         yield app.test_client(), tokens
         db.session.remove()
         db.drop_all()
@@ -59,7 +59,7 @@ def test_resumo_funciona_para_usuario_comum_e_mostra_so_os_documentos_dele(cenar
     assert resp.status_code == 200
     dados = resp.get_json()['data']
     assert sorted(d['title'] for d in dados['recent_documents']) == ['ana-ata.pdf', 'ana-contrato.pdf']
-    assert dados['totals']['documents'] == 3
+    assert dados['totals']['documents'] == 2
     assert dados['totals']['active_users'] is None
 
 
@@ -82,11 +82,11 @@ def test_graficos_por_tipo_assinatura_e_linha_do_tempo(cenario):
         assert resp.status_code == 200
         return resp.get_json()['data']
 
-    assert grafico('documents-by-type')['basic'] == [{'type': 'contrato', 'count': 2}, {'type': 'ata', 'count': 1}]
+    assert {item['type']: item['count'] for item in grafico('documents-by-type')['basic']} == {'contrato': 1, 'ata': 1}
     assert grafico('signature-status')['basic'] == [{'status': 'Assinados', 'count': 1},
-                                                    {'status': 'Não Assinados', 'count': 2}]
+                                                    {'status': 'Não Assinados', 'count': 1}]
     linha = grafico('documents-timeline')
-    assert [p['count'] for p in linha['basic']] == [3]
+    assert [p['count'] for p in linha['basic']] == [2]
     assert linha['period_days'] == 30
 
 

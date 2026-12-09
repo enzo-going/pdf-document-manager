@@ -3,7 +3,7 @@ Decorators de permissão: o que é erro de autorização e o que é erro da rota
 """
 
 import pytest
-from flask_jwt_extended import create_access_token, jwt_required
+from flask_jwt_extended import jwt_required
 
 from app import create_app
 from app.extensions import db
@@ -27,7 +27,8 @@ class TestDecorators:
             admin.set_password('adminpass123')
             db.session.add(admin)
             db.session.commit()
-            token = create_access_token(identity=str(admin.id))
+            token = admin.generate_tokens()['access_token']
+            db.session.commit()
 
         # Em TESTING o Flask propaga a exceção: antes ela era engolida pelo
         # decorator e devolvida como 500 "Erro interno de autorização".
@@ -49,7 +50,8 @@ class TestDecorators:
             user.set_password('userpass123')
             db.session.add(user)
             db.session.commit()
-            token = create_access_token(identity=str(user.id))
+            token = user.generate_tokens()['access_token']
+            db.session.commit()
 
         resposta = app.test_client().get('/teste/so-admin', headers={'Authorization': f'Bearer {token}'})
         assert resposta.status_code == 403
