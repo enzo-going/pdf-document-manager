@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from flask_jwt_extended import decode_token
 
 from app import create_app
+from app.extensions import db
 from app.models import User
 
 app = create_app()
