@@ -4,11 +4,17 @@ Serviço de processamento de PDFs
 
 import os
 import hashlib
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Tuple
 from pypdf import PdfReader, PdfWriter
 from flask import current_app
+
+_PROBE = Path(__file__).with_name('pdf_probe.py')
+_PROBE_SLOTS = BoundedSemaphore(2)
 
 class PDFService:
     """Serviço para manipulação de arquivos PDF"""
@@ -18,32 +24,36 @@ class PDFService:
     
     def validate_pdf(self, file_path: str) -> Tuple[bool, str]:
         """Valida se o arquivo é um PDF válido"""
+        pages, message = self.inspect_upload(file_path)
+        return pages > 0, message
+
+    def inspect_upload(self, file_path: str) -> Tuple[int, str]:
+        """Valida e conta as páginas em um processo com limites."""
+        if not os.path.isfile(file_path):
+            return 0, "Arquivo não encontrado"
+        if not file_path.lower().endswith('.pdf'):
+            return 0, "Arquivo não é um PDF"
+        if not _PROBE_SLOTS.acquire(blocking=False):
+            return 0, "Processamento de PDFs ocupado. Tente novamente."
         try:
-            if not os.path.exists(file_path):
-                return False, "Arquivo não encontrado"
-            
-            # Verificar extensão
-            if not file_path.lower().endswith('.pdf'):
-                return False, "Arquivo não é um PDF"
-            
-            # Tentar ler o PDF
-            with open(file_path, 'rb') as file:
-                reader = PdfReader(file)
-                
-                # Verificar se tem pelo menos 1 página
-                if len(reader.pages) == 0:
-                    return False, "PDF vazio ou corrompido"
-                
-                # Tentar acessar primeira página
-                first_page = reader.pages[0]
-                _ = first_page.extract_text()  # Força leitura
-            
-            return True, "PDF válido"
-            
-        except Exception:
-            # O texto da exceção do pypdf vai para o log; quem enviou recebe só o motivo.
-            current_app.logger.exception('PDF recusado na validação: %s', os.path.basename(file_path))
-            return False, "PDF inválido ou corrompido"
+            result = subprocess.run(
+                [sys.executable, str(_PROBE), os.path.abspath(file_path)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=True,
+            )
+            pages = int(result.stdout)
+        except subprocess.TimeoutExpired:
+            return 0, "PDF excedeu o tempo permitido de processamento"
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            return 0, "PDF inválido ou corrompido"
+        finally:
+            _PROBE_SLOTS.release()
+        if pages <= 0:
+            return 0, "PDF vazio ou corrompido"
+        return pages, "PDF válido"
     
     def calculate_hash(self, file_path: str) -> str:
         """Calcula hash SHA256 do arquivo"""
@@ -66,12 +76,7 @@ class PDFService:
     
     def get_page_count(self, file_path: str) -> int:
         """Obtém número de páginas do PDF"""
-        try:
-            with open(file_path, 'rb') as file:
-                reader = PdfReader(file)
-                return len(reader.pages)
-        except Exception:
-            return 0
+        return self.inspect_upload(file_path)[0]
     
     def extract_metadata(self, file_path: str) -> dict:
         """Extrai metadados existentes do PDF"""
