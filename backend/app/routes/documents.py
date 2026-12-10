@@ -120,8 +120,8 @@ def upload_documents():
             file.save(filepath)
             
             # Validar PDF
-            is_valid, message = pdf_service.validate_pdf(filepath)
-            if not is_valid:
+            page_count, message = pdf_service.inspect_upload(filepath)
+            if not page_count:
                 os.remove(filepath)
                 results.append({
                     'filename': filename,
@@ -143,9 +143,6 @@ def upload_documents():
                     'error': 'Arquivo duplicado já existe no sistema'
                 })
                 continue
-            
-            # Informações do arquivo
-            page_count = pdf_service.get_page_count(filepath)
             
             # ✅ CORREÇÃO 1: Title automático com "Prontuário de"
             clean_filename = filename.replace('.pdf', '').replace('.PDF', '')
